@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "alloc.h"
 #include "narabe.h"
 #include "test.h"
 
@@ -73,6 +74,46 @@ static unsigned char **pointers(const input *in) {
 }
 
 /*
+ * Whether `got` holds each pointer of `in` exactly once.  Pointers in input
+ * order are in increasing address order, so a binary search finds each
+ * one's input index, and `seen` catches a second visit.
+ */
+static int is_permutation(const input *in, unsigned char **got) {
+	unsigned char **orig = pointers(in);
+	unsigned char *seen = calloc(in->n ? in->n : 1, 1);
+	int ok = 1;
+	for (size_t i = 0; i < in->n && ok; i++) {
+		size_t lo = 0, hi = in->n;
+		while (lo < hi) {
+			size_t mid = lo + (hi - lo) / 2;
+			if (orig[mid] < got[i]) {
+				lo = mid + 1;
+			} else {
+				hi = mid;
+			}
+		}
+		if (lo == in->n || orig[lo] != got[i] || seen[lo]) {
+			ok = 0;
+		} else {
+			seen[lo] = 1;
+		}
+	}
+	free(seen);
+	free(orig);
+	return ok;
+}
+
+/* Every block an algorithm allocates must be freed before it returns. */
+static void check_no_leak(const char *what, const char *name) {
+	if (narabe_alloc_live != 0) {
+		fprintf(stderr, "%s: %s: %s: %ld blocks not freed\n", test_current,
+		        what, name, narabe_alloc_live);
+		test_failures++;
+		narabe_alloc_live = 0;
+	}
+}
+
+/*
  * Sort `in` with every algorithm and check the result against qsort.  The
  * strings must come out equal in order; pointers to equal strings may be
  * permuted, but every pointer must appear exactly once.
@@ -82,7 +123,9 @@ static void check_all(const input *in, const char *what) {
 	qsort(expect, in->n, sizeof *expect, compare);
 	for (const narabe_algorithm *a = narabe_algorithms; a->name; a++) {
 		unsigned char **got = pointers(in);
-		if (a->sort(got, in->n) != 0) {
+		int rc = a->sort(got, in->n);
+		check_no_leak(what, a->name);
+		if (rc != 0) {
 			fprintf(stderr, "%s: %s: %s failed\n", test_current, what, a->name);
 			test_failures++;
 			free(got);
@@ -95,35 +138,11 @@ static void check_all(const input *in, const char *what) {
 				break;
 			}
 		}
-		/* Each pointer exactly once.  Pointers in input order are in
-		 * increasing address order, so a binary search finds each one's
-		 * input index, and `seen` catches a second visit. */
-		unsigned char **orig = pointers(in);
-		unsigned char *seen = calloc(in->n ? in->n : 1, 1);
-		int lost = 0;
-		for (size_t i = 0; i < in->n && !lost; i++) {
-			size_t lo = 0, hi = in->n;
-			while (lo < hi) {
-				size_t mid = lo + (hi - lo) / 2;
-				if (orig[mid] < got[i]) {
-					lo = mid + 1;
-				} else {
-					hi = mid;
-				}
-			}
-			if (lo == in->n || orig[lo] != got[i] || seen[lo]) {
-				lost = 1;
-			} else {
-				seen[lo] = 1;
-			}
-		}
-		free(seen);
-		free(orig);
 		if (bad != in->n) {
 			fprintf(stderr, "%s: %s: %s: wrong string at index %zu of %zu\n",
 			        test_current, what, a->name, bad, in->n);
 			test_failures++;
-		} else if (lost) {
+		} else if (!is_permutation(in, got)) {
 			fprintf(stderr, "%s: %s: %s: output pointers are not a "
 			        "permutation of the input\n", test_current, what, a->name);
 			test_failures++;
@@ -205,6 +224,59 @@ TEST(high_bytes) {
 	input_free(&in);
 }
 
+TEST(deep_bursts) {
+	/* More strings than a bucket holds, all sharing a 1000-byte prefix:
+	 * each burst moves every string into one child bucket, which bursts
+	 * again, a thousand levels deep. */
+	input in = {0};
+	unsigned char buf[1010];
+	memset(buf, 'q', 1000);
+	for (int i = 0; i < 20000; i++) {
+		size_t len = 1000 + (size_t)(rng() % 6);
+		for (size_t j = 1000; j < len; j++) {
+			buf[j] = (unsigned char)('a' + rng() % 3);
+		}
+		input_add(&in, buf, len);
+	}
+	check_all(&in, "20000 strings, shared prefix");
+	input_free(&in);
+}
+
+TEST(alloc_failure) {
+	/* Make each allocation fail in turn, from the first until a sort
+	 * succeeds.  A failed sort must return -1, leave every pointer in the
+	 * array exactly once, and free everything. */
+	input in = {0};
+	random_input(&in, 30000, 12, 'a', 'c');
+	for (const narabe_algorithm *a = narabe_algorithms; a->name; a++) {
+		for (long k = 1;; k++) {
+			unsigned char **got = pointers(&in);
+			narabe_alloc_fail_at = k;
+			int rc = a->sort(got, in.n);
+			int injected = narabe_alloc_fail_at == 0;
+			narabe_alloc_fail_at = 0;
+			char what[64];
+			snprintf(what, sizeof what, "failing allocation %ld", k);
+			check_no_leak(what, a->name);
+			if (rc != 0 && !injected) {
+				fprintf(stderr, "%s: %s: %s failed without an injected "
+				        "failure\n", test_current, what, a->name);
+				test_failures++;
+			}
+			if (!is_permutation(&in, got)) {
+				fprintf(stderr, "%s: %s: %s: pointers lost\n", test_current,
+				        what, a->name);
+				test_failures++;
+			}
+			free(got);
+			if (rc == 0 || test_failures > 0) {
+				break;
+			}
+		}
+	}
+	input_free(&in);
+}
+
 TEST(long_common_prefix) {
 	/* Strings differ only after a 1000-byte shared prefix. */
 	input in = {0};
@@ -273,5 +345,7 @@ int main(int argc, char *argv[]) {
 	RUN(long_common_prefix);
 	RUN(random);
 	RUN(sorted_and_reversed);
+	RUN(deep_bursts);
+	RUN(alloc_failure);
 	return TEST_SUMMARY();
 }

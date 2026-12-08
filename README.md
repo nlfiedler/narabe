@@ -13,7 +13,7 @@ Every algorithm sorts an array of pointers to NUL-terminated strings into unsign
 | Name      | Kind            | Status  |
 |-----------|-----------------|---------|
 | `mkqsort` | baseline        | done    |
-| burstsort | cache-conscious | planned |
+| `burstsort` | cache-conscious | done (P-burstsort, 2004) |
 | funnelsort| cache-oblivious | planned |
 
 - **Multikey quicksort** (Bentley and Sedgewick, 1997) is the baseline that the burstsort
@@ -21,7 +21,8 @@ Every algorithm sorts an array of pointers to NUL-terminated strings into unsign
   from David B. Ring's [bdsort](../bdsort).
 - **Burstsort** builds a trie of the strings' leading bytes whose leaves are buckets; a bucket
   that grows too large *bursts* into a new trie node. Its thresholds are tuned to the cache
-  size, so it is cache-*conscious*.
+  size, so it is cache-*conscious*. `burstsort` is the original pointer-based version (Sinha
+  and Zobel, 2004): buckets of pointers start at 16, grow 8×, and burst at 8,192.
 - **Funnelsort** is a merge sort whose merger (a *k-funnel*) is laid out recursively so that
   it uses any cache well without knowing its size: it is cache-*oblivious*.
 
@@ -34,6 +35,21 @@ make sanitize   # unit tests with AddressSanitizer and UndefinedBehaviorSanitize
 make bench      # time every algorithm; env: SIZE, TYPES, REPEAT, ALGS, DATA_DIR
 build/bench [-r REPEAT] [-a NAME,...] FILE   # time algorithms on any file of lines
 ```
+
+`.devcontainer/` has a Debian image with GCC, Clang, gdb and valgrind for testing on Linux.
+
+## Performance
+
+Best of 3 runs on 64 MiB generated data sets (Apple silicon, one thread), in seconds:
+
+| Data set | lines | qsort | mkqsort | burstsort |
+|----------|------:|------:|--------:|----------:|
+| random   | 5.8 M | 0.788 | 0.350 | 0.162 |
+| genome   | 6.7 M | 1.117 | 0.385 | 0.219 |
+| words    | 11.4 M | 0.808 | 0.385 | 0.200 |
+| unique   | 6.9 M | 1.149 | 0.446 | 0.251 |
+| url      | 2.0 M | 0.498 | 0.139 | 0.124 |
+| records  | 0.7 M | 0.088 | 0.037 | 0.025 |
 
 ## References
 

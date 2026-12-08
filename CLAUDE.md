@@ -23,8 +23,15 @@ make bench           # env: SIZE, TYPES, REPEAT, ALGS, DATA_DIR
 build/unit_tests NAME...   # run only the named tests (names as in RUN(...))
 ```
 
-Warnings are strict; keep the build warning-free with GCC and Clang. `../bdsort`'s CLAUDE.md
-describes Docker contexts for Linux testing (colima arm64, yubaba x86_64), which work here too.
+Warnings are strict; keep the build warning-free with GCC and Clang. Linux check, on the
+`colima` (arm64, default) or `yubaba` (x86_64, bind mounts don't work there) Docker context;
+the image is built from `.devcontainer/` (it is the same image as bdsort's, `bdsort-dev`):
+
+```sh
+tar --no-xattrs --exclude=./build --exclude=./.git -cf - . | docker [--context yubaba] run --rm -i \
+  bdsort-dev bash -c 'mkdir /tmp/w && cd /tmp/w && tar -xf - &&
+  for cc in gcc clang; do make CC=$cc BUILD=build/$cc test sanitize; done'
+```
 
 ## Architecture
 
@@ -32,6 +39,14 @@ describes Docker contexts for Linux testing (colima arm64, yubaba x86_64), which
   NUL-terminated strings in unsigned byte order; return 0, or -1 on allocation failure).
 - `src/algorithms.c`: the table `narabe_algorithms`. Adding an entry makes the unit tests and
   the benchmark cover the new algorithm.
+- `src/alloc.c`: `nb_malloc`/`nb_realloc`/`nb_free`. Algorithms allocate only through these,
+  so the tests can check for leaks (`narabe_alloc_live`) and fail the k-th allocation
+  (`narabe_alloc_fail_at`). On failure an algorithm must return -1 with every pointer still in
+  the array once and nothing leaked; test `alloc_failure` tries every k.
+- `src/burstsort.c`: P-burstsort (2004). Trie nodes: `count[c]` is a bucket's size or -1 for a
+  child node; slot 0 is unused for buckets (the end-of-string bucket is `eos`), so the
+  traversal and `free_trie` reuse slot 0/count 0 as parent link and resume index and need no
+  memory.
 - `src/mkqsort.c`: multikey quicksort, copied from bdsort (David B. Ring's copyright).
 - `tests/unit_tests.c`: runs each algorithm over edge cases and random inputs and checks the
   output against qsort, including that the output is a permutation of the input pointers.

@@ -18,6 +18,7 @@ int narabe_mkqsort(unsigned char **strings, size_t n) {
 
 const narabe_algorithm narabe_algorithms[] = {
 	{"mkqsort", narabe_mkqsort},
+	{"burstsort", narabe_burstsort},
 	{NULL, NULL},
 };
 

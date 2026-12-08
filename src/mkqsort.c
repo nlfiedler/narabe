@@ -10,6 +10,7 @@
 
 #include <stdlib.h>
 
+#include "alloc.h"
 #include "mkqsort.h"
 
 /* Partitions smaller than this are insertion sorted. */
@@ -104,7 +105,7 @@ int mkqsort(uchar **strings, size_t n, size_t depth) {
 	 */
 	size_t capacity = n / INSERTION_CUTOFF + 1;
 	if (capacity > LOCAL_STACK) {
-		stack = malloc(capacity * sizeof(run));
+		stack = nb_malloc(capacity * sizeof(run));
 		if (stack == NULL) {
 			return -1;
 		}
@@ -190,7 +191,7 @@ int mkqsort(uchar **strings, size_t n, size_t depth) {
 	}
 
 	if (stack != local) {
-		free(stack);
+		nb_free(stack);
 	}
 	return 0;
 }

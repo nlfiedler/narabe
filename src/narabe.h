@@ -30,5 +30,6 @@ extern const narabe_algorithm narabe_algorithms[];
 const narabe_algorithm *narabe_find(const char *name);
 
 int narabe_mkqsort(unsigned char **strings, size_t n);
+int narabe_burstsort(unsigned char **strings, size_t n);
 
 #endif
