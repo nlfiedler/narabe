@@ -23,6 +23,8 @@ Every algorithm sorts an array of pointers to NUL-terminated strings into unsign
   that grows too large *bursts* into a new trie node. Its thresholds are tuned to the cache
   size, so it is cache-*conscious*. `burstsort` is the original pointer-based version (Sinha
   and Zobel, 2004): buckets of pointers start at 16, grow 8×, and burst at 8,192.
+  `burstsort-sb` adds the *string buffer* of Sinha and Wirth (2010): before a bucket is
+  sorted, its suffixes are copied next to each other so the sort reads memory in order.
 - **Funnelsort** is a merge sort whose merger (a *k-funnel*) is laid out recursively so that
   it uses any cache well without knowing its size: it is cache-*oblivious*.
 
@@ -40,16 +42,31 @@ build/bench [-r REPEAT] [-a NAME,...] FILE   # time algorithms on any file of li
 
 ## Performance
 
-Best of 3 runs on 64 MiB generated data sets (Apple silicon, one thread), in seconds:
+Best of 3 runs on 64 MiB generated data sets (Apple M6, 20 MiB L2, one thread), in seconds:
 
-| Data set | lines | qsort | mkqsort | burstsort |
-|----------|------:|------:|--------:|----------:|
-| random   | 5.8 M | 0.788 | 0.350 | 0.162 |
-| genome   | 6.7 M | 1.117 | 0.385 | 0.219 |
-| words    | 11.4 M | 0.808 | 0.385 | 0.200 |
-| unique   | 6.9 M | 1.149 | 0.446 | 0.251 |
-| url      | 2.0 M | 0.498 | 0.139 | 0.124 |
-| records  | 0.7 M | 0.088 | 0.037 | 0.025 |
+| Data set | lines | qsort | mkqsort | burstsort | burstsort-sb |
+|----------|------:|------:|--------:|----------:|-------------:|
+| random   | 5.8 M | 0.797 | 0.350 | 0.161 | 0.266 |
+| genome   | 6.7 M | 1.119 | 0.385 | 0.216 | 0.267 |
+| words    | 11.4 M | 0.809 | 0.386 | 0.196 | 0.249 |
+| unique   | 6.9 M | 1.147 | 0.446 | 0.251 | 0.321 |
+| url      | 2.0 M | 0.495 | 0.137 | 0.123 | 0.164 |
+| records  | 0.7 M | 0.088 | 0.037 | 0.025 | 0.035 |
+
+Burstsort is close to twice as fast as multikey quicksort, as the 2004 paper found, except on
+URLs. The string buffer, which the 2010 paper found 30% faster, is slower on every data set
+here, even at 1 GiB. Its gain comes from fewer cache misses while sorting a bucket. With a
+20 MiB L2 cache a bucket's strings stay cached after the first read, so the copy is pure
+overhead. Raising the burst threshold (compile with `-DTHRESHOLD=32768`) made both slower.
+
+On an older x86_64 machine (Xeon E5-2697 v3, 256 KiB L2 per core, 256 MiB data sets), the
+buffer behaves more as the paper describes:
+
+| Data set | mkqsort | burstsort | burstsort-sb |
+|----------|--------:|----------:|-------------:|
+| url      | 3.040 | 2.206 | 2.112 |
+| random   | 6.719 | 3.402 | 3.855 |
+| genome   | 7.971 | 5.199 | 5.177 |
 
 ## References
 

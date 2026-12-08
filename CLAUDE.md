@@ -46,7 +46,9 @@ tar --no-xattrs --exclude=./build --exclude=./.git -cf - . | docker [--context y
 - `src/burstsort.c`: P-burstsort (2004). Trie nodes: `count[c]` is a bucket's size or -1 for a
   child node; slot 0 is unused for buckets (the end-of-string bucket is `eos`), so the
   traversal and `free_trie` reuse slot 0/count 0 as parent link and resume index and need no
-  memory.
+  memory. `THRESHOLD` can be overridden with `-D` for experiments. `burstsort-sb` uses the same
+  trie and sorts each bucket via `sort_buffered` (suffixes copied, each after its original
+  pointer).
 - `src/mkqsort.c`: multikey quicksort, copied from bdsort (David B. Ring's copyright).
 - `tests/unit_tests.c`: runs each algorithm over edge cases and random inputs and checks the
   output against qsort, including that the output is a permutation of the input pointers.

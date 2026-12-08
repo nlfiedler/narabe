@@ -36,7 +36,9 @@
  */
 #define BUCKET_START 16
 #define BUCKET_GROWTH 8
+#ifndef THRESHOLD
 #define THRESHOLD 8192
+#endif
 
 #define ALPHABET 256
 
@@ -194,11 +196,73 @@ static int insert(node *root, uchar *s) {
 	}
 }
 
+/* How traverse handles each bucket. */
+enum sort_mode {
+	NO_SORT,       /* write pointers as they are (recovery after an error) */
+	SORT,          /* sort the pointers in place with multikey quicksort */
+	SORT_BUFFERED, /* sort copies of the suffixes, as in sort_buffered */
+};
+
+/* Scratch space for sort_buffered, reused from bucket to bucket. */
+typedef struct {
+	uchar *buf;
+	size_t cap;
+} scratch;
+
+/*
+ * Sort n pointers to strings that share their first `depth` bytes, using
+ * the string buffer of Sinha and Wirth, "Engineering Burstsort" (2010),
+ * section 3.  Pointers into a bucket lead to strings scattered through
+ * memory, and multikey quicksort reads each one several times.  So the
+ * unsorted suffixes (from byte `depth` on) are first copied, one after
+ * another, into a buffer, each preceded by its original pointer:
+ *
+ *     [pointer][suffix\0][pointer][suffix\0]...
+ *
+ * The array then points at the copies, which are sorted from byte 0, and
+ * finally each entry is replaced by the original pointer stored in front of
+ * its copy.  Without memory for the buffer, it sorts in place instead.
+ */
+static int sort_buffered(uchar **strings, size_t n, size_t depth, scratch *sc) {
+	/* Measure first, so the buffer is allocated at most once.  The bucket
+	 * is small enough for cache, so the second read is cheap. */
+	size_t need = 0;
+	for (size_t i = 0; i < n; i++) {
+		need += sizeof(uchar *) + strlen((char *)strings[i] + depth) + 1;
+	}
+	if (need > sc->cap) {
+		size_t cap = sc->cap ? sc->cap : 1 << 16;
+		while (cap < need) {
+			cap *= 2;
+		}
+		uchar *buf = nb_realloc(sc->buf, cap);
+		if (!buf) {
+			return mkqsort(strings, n, depth);
+		}
+		sc->buf = buf;
+		sc->cap = cap;
+	}
+	uchar *p = sc->buf;
+	for (size_t i = 0; i < n; i++) {
+		uchar *suffix = strings[i] + depth;
+		size_t len = strlen((char *)suffix) + 1;
+		/* memcpy, because the pointer's slot need not be aligned. */
+		memcpy(p, &strings[i], sizeof(uchar *));
+		p += sizeof(uchar *);
+		memcpy(p, suffix, len);
+		strings[i] = p;
+		p += len;
+	}
+	int rc = mkqsort(strings, n, 0);
+	for (size_t i = 0; i < n; i++) {
+		memcpy(&strings[i], strings[i] - sizeof(uchar *), sizeof(uchar *));
+	}
+	return rc;
+}
+
 /*
  * Walk the trie in order, writing every string pointer to out and freeing
- * the trie as it goes.  With `sort`, each bucket is sorted after it is
- * written; without, buckets are written as they are (used to recover after
- * an error).  Returns 0, or -1 if a sort could not allocate its work space;
+ * the trie as it goes, and sorting each bucket as `mode` says.  Returns 0, or -1 if a sort could not allocate its work space;
  * either way every pointer is written.
  *
  * The walk needs no memory of its own, so it cannot fail part way: slot 0
@@ -206,7 +270,8 @@ static int insert(node *root, uchar *s) {
  * has its own field), so they hold the node's parent and the next slot to
  * visit.
  */
-static int traverse(node *root, uchar **out, int sort) {
+static int traverse(node *root, uchar **out, enum sort_mode mode) {
+	scratch sc = {NULL, 0};
 	node *t = root;
 	size_t depth = 0, pos = 0;
 	int failed = 0;
@@ -231,7 +296,13 @@ static int traverse(node *root, uchar **out, int sort) {
 				memcpy(out + pos, t->slot[c], (size_t)n * sizeof *out);
 				nb_free(t->slot[c]);
 				/* The bucket's strings share depth + 1 bytes. */
-				if (sort && n > 1 && mkqsort(out + pos, (size_t)n, depth + 1) != 0) {
+				int rc = 0;
+				if (n > 1 && mode == SORT) {
+					rc = mkqsort(out + pos, (size_t)n, depth + 1);
+				} else if (n > 1 && mode == SORT_BUFFERED) {
+					rc = sort_buffered(out + pos, (size_t)n, depth + 1, &sc);
+				}
+				if (rc != 0) {
 					failed = 1;
 				}
 				pos += (size_t)n;
@@ -251,10 +322,11 @@ static int traverse(node *root, uchar **out, int sort) {
 		t = child;
 		depth++;
 	}
+	nb_free(sc.buf);
 	return failed ? -1 : 0;
 }
 
-int narabe_burstsort(uchar **strings, size_t n) {
+static int burstsort(uchar **strings, size_t n, enum sort_mode mode) {
 	if (n < 2) {
 		return 0;
 	}
@@ -266,9 +338,17 @@ int narabe_burstsort(uchar **strings, size_t n) {
 		if (insert(root, strings[i]) != 0) {
 			/* strings[i] was not placed, so the trie holds exactly the
 			 * first i pointers; put them back in front of the rest. */
-			traverse(root, strings, 0);
+			traverse(root, strings, NO_SORT);
 			return -1;
 		}
 	}
-	return traverse(root, strings, 1);
+	return traverse(root, strings, mode);
+}
+
+int narabe_burstsort(uchar **strings, size_t n) {
+	return burstsort(strings, n, SORT);
+}
+
+int narabe_burstsort_sb(uchar **strings, size_t n) {
+	return burstsort(strings, n, SORT_BUFFERED);
 }
