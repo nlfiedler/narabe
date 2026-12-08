@@ -13,6 +13,10 @@ Implement from the papers, not from other people's code. The PDFs (not in the re
 copyright reasons) are in `~/Downloads/sorting/`; the README's References section lists them.
 Name the paper and section a piece of code follows in a comment near it.
 
+Results differ by machine: on Apple silicon, plain P-burstsort beats the copying variants; on
+the x86_64 Xeon (`yubaba`), CP-burstsort wins as the papers report. Benchmark on both before
+drawing conclusions about an optimization.
+
 ## Commands
 
 ```sh
@@ -49,6 +53,11 @@ tar --no-xattrs --exclude=./build --exclude=./.git -cf - . | docker [--context y
   memory. `THRESHOLD` can be overridden with `-D` for experiments. `burstsort-sb` uses the same
   trie and sorts each bucket via `sort_buffered` (suffixes copied, each after its original
   pointer).
+- `src/cpburstsort.c`: CP-burstsort with free bursts (2006). Buckets are byte arrays of
+  `[pointer][tail\0]` entries (pointer stored unaligned via memcpy); a slot is `{base, used,
+  cap}` with `cap == IS_NODE` marking a child node. `BUCKET_START`, `CACHE_SIZE` and
+  `FREE_BURSTS` can be overridden with `-D`. At traversal the caller's array is the scratch for
+  tail pointers, so the walk allocates nothing beyond mkqsort's stack.
 - `src/mkqsort.c`: multikey quicksort, copied from bdsort (David B. Ring's copyright).
 - `tests/unit_tests.c`: runs each algorithm over edge cases and random inputs and checks the
   output against qsort, including that the output is a permutation of the input pointers.

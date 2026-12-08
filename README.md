@@ -13,7 +13,7 @@ Every algorithm sorts an array of pointers to NUL-terminated strings into unsign
 | Name      | Kind            | Status  |
 |-----------|-----------------|---------|
 | `mkqsort` | baseline        | done    |
-| `burstsort` | cache-conscious | done (P-burstsort, 2004) |
+| `burstsort`, `burstsort-sb`, `cpburstsort` | cache-conscious | done |
 | funnelsort| cache-oblivious | planned |
 
 - **Multikey quicksort** (Bentley and Sedgewick, 1997) is the baseline that the burstsort
@@ -25,6 +25,9 @@ Every algorithm sorts an array of pointers to NUL-terminated strings into unsign
   and Zobel, 2004): buckets of pointers start at 16, grow 8×, and burst at 8,192.
   `burstsort-sb` adds the *string buffer* of Sinha and Wirth (2010): before a bucket is
   sorted, its suffixes are copied next to each other so the sort reads memory in order.
+  `cpburstsort` is CP-burstsort (Sinha, Ring and Zobel, 2006) with 100 free bursts: buckets
+  hold each string's pointer followed by a copy of its unconsumed tail, so bursting and
+  sorting never touch the original strings.
 - **Funnelsort** is a merge sort whose merger (a *k-funnel*) is laid out recursively so that
   it uses any cache well without knowing its size: it is cache-*oblivious*.
 
@@ -42,31 +45,34 @@ build/bench [-r REPEAT] [-a NAME,...] FILE   # time algorithms on any file of li
 
 ## Performance
 
-Best of 3 runs on 64 MiB generated data sets (Apple M6, 20 MiB L2, one thread), in seconds:
+Best of 3 runs, in seconds, one thread. Apple M6 (20 MiB L2), 64 MiB generated data sets:
 
-| Data set | lines | qsort | mkqsort | burstsort | burstsort-sb |
-|----------|------:|------:|--------:|----------:|-------------:|
-| random   | 5.8 M | 0.797 | 0.350 | 0.161 | 0.266 |
-| genome   | 6.7 M | 1.119 | 0.385 | 0.216 | 0.267 |
-| words    | 11.4 M | 0.809 | 0.386 | 0.196 | 0.249 |
-| unique   | 6.9 M | 1.147 | 0.446 | 0.251 | 0.321 |
-| url      | 2.0 M | 0.495 | 0.137 | 0.123 | 0.164 |
-| records  | 0.7 M | 0.088 | 0.037 | 0.025 | 0.035 |
+| Data set | lines | qsort | mkqsort | burstsort | burstsort-sb | cpburstsort |
+|----------|------:|------:|--------:|----------:|-------------:|------------:|
+| random   | 5.8 M | 0.792 | 0.353 | **0.161** | 0.267 | 0.256 |
+| genome   | 6.7 M | 1.123 | 0.384 | **0.217** | 0.269 | 0.253 |
+| words    | 11.4 M | 0.811 | 0.389 | **0.194** | 0.248 | 0.248 |
+| unique   | 6.9 M | 1.149 | 0.448 | **0.251** | 0.320 | 0.297 |
+| url      | 2.0 M | 0.494 | 0.139 | **0.123** | 0.163 | 0.154 |
+| records  | 0.7 M | 0.088 | 0.037 | **0.025** | 0.034 | 0.035 |
 
-Burstsort is close to twice as fast as multikey quicksort, as the 2004 paper found, except on
-URLs. The string buffer, which the 2010 paper found 30% faster, is slower on every data set
-here, even at 1 GiB. Its gain comes from fewer cache misses while sorting a bucket. With a
-20 MiB L2 cache a bucket's strings stay cached after the first read, so the copy is pure
-overhead. Raising the burst threshold (compile with `-DTHRESHOLD=32768`) made both slower.
+Intel Xeon E5-2697 v3 (256 KiB L2 per core), 256 MiB data sets, best of 2:
 
-On an older x86_64 machine (Xeon E5-2697 v3, 256 KiB L2 per core, 256 MiB data sets), the
-buffer behaves more as the paper describes:
+| Data set | mkqsort | burstsort | burstsort-sb | cpburstsort |
+|----------|--------:|----------:|-------------:|------------:|
+| url      | 2.941 | 2.125 | 2.042 | **1.704** |
+| random   | 6.646 | 3.356 | 3.807 | **3.240** |
+| genome   | 7.770 | 5.039 | 4.944 | **2.979** |
+| words    | 7.423 | 4.789 | 4.952 | **2.850** |
 
-| Data set | mkqsort | burstsort | burstsort-sb |
-|----------|--------:|----------:|-------------:|
-| url      | 3.040 | 2.206 | 2.112 |
-| random   | 6.719 | 3.402 | 3.855 |
-| genome   | 7.971 | 5.199 | 5.177 |
+Burstsort is close to twice as fast as multikey quicksort on both machines, as the 2004
+paper found. The later refinements both aim to cut cache misses by copying strings next to
+each other. The string buffer (2010) and CP-burstsort (2006) help on the Xeon, as their
+papers report (CP-burstsort is up to 1.7× faster than burstsort there). On the M6 both are
+slower than plain burstsort, even at 1 GiB: its large caches and fast memory make following
+pointers cheap enough that copying costs more than it saves. Changing the thresholds didn't
+change that (`-DTHRESHOLD=` for burstsort; `-DCACHE_SIZE=` from 64 KiB to 8 MiB for
+cpburstsort). Free bursts are worth 5–25% to cpburstsort (`-DFREE_BURSTS=0` to compare).
 
 ## References
 

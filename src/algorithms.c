@@ -20,6 +20,7 @@ const narabe_algorithm narabe_algorithms[] = {
 	{"mkqsort", narabe_mkqsort},
 	{"burstsort", narabe_burstsort},
 	{"burstsort-sb", narabe_burstsort_sb},
+	{"cpburstsort", narabe_cpburstsort},
 	{NULL, NULL},
 };
 
