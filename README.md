@@ -14,7 +14,7 @@ Every algorithm sorts an array of pointers to NUL-terminated strings into unsign
 |-----------|-----------------|---------|
 | `mkqsort` | baseline        | done    |
 | `burstsort`, `burstsort-sb`, `cpburstsort` | cache-conscious | done |
-| funnelsort| cache-oblivious | planned |
+| `funnelsort`, `funnelsort-prefix` | cache-oblivious | done |
 
 - **Multikey quicksort** (Bentley and Sedgewick, 1997) is the baseline that the burstsort
   papers measure against, and burstsort uses it to sort its buckets. This implementation comes
@@ -28,8 +28,13 @@ Every algorithm sorts an array of pointers to NUL-terminated strings into unsign
   `cpburstsort` is CP-burstsort (Sinha, Ring and Zobel, 2006) with 100 free bursts: buckets
   hold each string's pointer followed by a copy of its unconsumed tail, so bursting and
   sorting never touch the original strings.
-- **Funnelsort** is a merge sort whose merger (a *k-funnel*) is laid out recursively so that
-  it uses any cache well without knowing its size: it is cache-*oblivious*.
+- **Funnelsort** is a merge sort whose merger (a *k-funnel*) is a tree of two-way mergers with
+  buffers between them. The buffer sizes are defined recursively, so it uses every level of
+  the cache well without knowing their sizes: it is cache-*oblivious*. `funnelsort` is Lazy
+  Funnelsort (Brodal and Fagerberg, 2002) with the parameters of Brodal, Fagerberg and
+  Vinther (2007): α = 16, d = 2, base case below 400. `funnelsort-prefix` sorts elements that
+  carry the first 8 bytes of each string next to its pointer, as CPL-burstsort does (Sinha et
+  al., 2006), so most comparisons don't have to follow the pointer.
 
 ## Building
 
@@ -47,32 +52,41 @@ build/bench [-r REPEAT] [-a NAME,...] FILE   # time algorithms on any file of li
 
 Best of 3 runs, in seconds, one thread. Apple M6 (20 MiB L2), 64 MiB generated data sets:
 
-| Data set | lines | qsort | mkqsort | burstsort | burstsort-sb | cpburstsort |
-|----------|------:|------:|--------:|----------:|-------------:|------------:|
-| random   | 5.8 M | 0.792 | 0.353 | **0.161** | 0.267 | 0.256 |
-| genome   | 6.7 M | 1.123 | 0.384 | **0.217** | 0.269 | 0.253 |
-| words    | 11.4 M | 0.811 | 0.389 | **0.194** | 0.248 | 0.248 |
-| unique   | 6.9 M | 1.149 | 0.448 | **0.251** | 0.320 | 0.297 |
-| url      | 2.0 M | 0.494 | 0.139 | **0.123** | 0.163 | 0.154 |
-| records  | 0.7 M | 0.088 | 0.037 | **0.025** | 0.034 | 0.035 |
+| Data set | lines | qsort | mkqsort | burstsort | burstsort-sb | cpburstsort | funnelsort | funnelsort-prefix |
+|----------|------:|------:|--------:|----------:|-------------:|------------:|-----------:|------------------:|
+| random   | 5.8 M | 0.793 | 0.355 | **0.161** | 0.266 | 0.256 | 1.017 | 0.369 |
+| genome   | 6.7 M | 1.120 | 0.390 | **0.218** | 0.267 | 0.255 | 1.613 | 0.559 |
+| words    | 11.4 M | 0.805 | 0.389 | **0.195** | 0.248 | 0.246 | 2.031 | 0.611 |
+| unique   | 6.9 M | 1.161 | 0.452 | **0.250** | 0.320 | 0.298 | 1.337 | 0.429 |
+| url      | 2.0 M | 0.498 | 0.139 | **0.123** | 0.163 | 0.154 | 0.585 | 0.385 |
+| records  | 0.7 M | 0.089 | 0.037 | **0.025** | 0.035 | 0.035 | 0.125 | 0.037 |
 
-Intel Xeon E5-2697 v3 (256 KiB L2 per core), 256 MiB data sets, best of 2:
+Intel Xeon E5-2697 v3 (256 KiB L2 per core), 256 MiB data sets, one run:
 
-| Data set | mkqsort | burstsort | burstsort-sb | cpburstsort |
-|----------|--------:|----------:|-------------:|------------:|
-| url      | 2.941 | 2.125 | 2.042 | **1.704** |
-| random   | 6.646 | 3.356 | 3.807 | **3.240** |
-| genome   | 7.770 | 5.039 | 4.944 | **2.979** |
-| words    | 7.423 | 4.789 | 4.952 | **2.850** |
+| Data set | qsort | mkqsort | burstsort | cpburstsort | funnelsort | funnelsort-prefix |
+|----------|------:|--------:|----------:|------------:|-----------:|------------------:|
+| url      | 4.432 | 3.330 | 2.459 | **1.986** | 3.000 | 3.578 |
+| random   | 10.706 | 6.547 | 3.434 | **3.220** | 8.023 | 3.799 |
+| genome   | 11.169 | 7.912 | 5.144 | **2.916** | 9.282 | 8.193 |
+| words    | 15.358 | 7.551 | 4.905 | **2.930** | 11.712 | 7.317 |
 
 Burstsort is close to twice as fast as multikey quicksort on both machines, as the 2004
 paper found. The later refinements both aim to cut cache misses by copying strings next to
 each other. The string buffer (2010) and CP-burstsort (2006) help on the Xeon, as their
-papers report (CP-burstsort is up to 1.7× faster than burstsort there). On the M6 both are
+papers report (CP-burstsort is up to 1.8× faster than burstsort there). On the M6 both are
 slower than plain burstsort, even at 1 GiB: its large caches and fast memory make following
 pointers cheap enough that copying costs more than it saves. Changing the thresholds didn't
 change that (`-DTHRESHOLD=` for burstsort; `-DCACHE_SIZE=` from 64 KiB to 8 MiB for
 cpburstsort). Free bursts are worth 5–25% to cpburstsort (`-DFREE_BURSTS=0` to compare).
+
+Funnelsort beats glibc's `qsort` on the Xeon by 1.2–1.5×, in line with the 2007 paper's
+finding that it can beat quicksort on large inputs, but loses to Apple's `qsort` on the M6.
+Either way it trails the string sorts. It is a comparison sort, and each comparison follows
+two pointers to strings scattered through memory. Its cache-obliviousness covers the pointers
+it moves, not the strings they point to. Carrying an 8-byte prefix with each pointer helps
+most where 8 bytes usually settle a comparison (random, unique: 2.2–3.1×). It helps least on
+URLs, whose first 8 bytes are nearly always `http://w`. On the Xeon, moving 16-byte elements
+instead of 8-byte pointers makes URLs slower.
 
 ## References
 

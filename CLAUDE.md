@@ -58,6 +58,14 @@ tar --no-xattrs --exclude=./build --exclude=./.git -cf - . | docker [--context y
   cap}` with `cap == IS_NODE` marking a child node. `BUCKET_START`, `CACHE_SIZE` and
   `FREE_BURSTS` can be overridden with `-D`. At traversal the caller's array is the scratch for
   tail pointers, so the walk allocates nothing beyond mkqsort's stack.
+- `src/funnelsort.c` + `src/funnel.inc`: Lazy Funnelsort (2002/2009 paper §2, parameters from
+  the 2007 paper). `funnel.inc` is a template (macros `ELEM`, `LESS`, `BASE_SORT`, `NAME`)
+  included once for bare pointers (`ptr_*`, `funnelsort`) and once for `{8-byte big-endian
+  prefix, pointer}` elements (`prefix_*`, `funnelsort-prefix`). `ELEM` must be a typedef name,
+  not `uchar *`, or `ELEM *a, *b` declares the wrong types. Buffer sizes are set by
+  `size_tree`/`size_cut` (recursive middle-level cut) and laid out in that order in one
+  arena; the assert that every non-root merger got a buffer guards against a merge that
+  never ends. `ALPHA`, `D`, `BASE_SIZE` can be overridden with `-D`.
 - `src/mkqsort.c`: multikey quicksort, copied from bdsort (David B. Ring's copyright).
 - `tests/unit_tests.c`: runs each algorithm over edge cases and random inputs and checks the
   output against qsort, including that the output is a permutation of the input pointers.
