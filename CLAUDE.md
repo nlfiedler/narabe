@@ -66,6 +66,11 @@ tar --no-xattrs --exclude=./build --exclude=./.git -cf - . | docker [--context y
   `size_tree`/`size_cut` (recursive middle-level cut) and laid out in that order in one
   arena; the assert that every non-root merger got a buffer guards against a merge that
   never ends. `ALPHA`, `D`, `BASE_SIZE` can be overridden with `-D`.
+- `src/aqs.c`: adaptive quicksort from Oracle's US patent 7,680,791 (expired; the patent is the
+  source, cited by column). Elements are `{pointer, 8 cached bytes from offset co}`; pending
+  ranges are an explicit stack of tasks (quicksort or radix step), sorted in place, so their
+  order doesn't matter. `CACHE_BYTES`, `RADIX_ALWAYS` (patent text vs pseudo-code) and
+  `INSERT_MAX` can be overridden with `-D`.
 - `src/mkqsort.c`: multikey quicksort, copied from bdsort (David B. Ring's copyright).
 - `tests/unit_tests.c`: runs each algorithm over edge cases and random inputs and checks the
   output against qsort, including that the output is a permutation of the input pointers.

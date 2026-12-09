@@ -15,10 +15,11 @@ Every algorithm sorts an array of pointers to NUL-terminated strings into unsign
 | `mkqsort` | baseline        | done    |
 | `burstsort`, `burstsort-sb`, `cpburstsort` | cache-conscious | done |
 | `funnelsort`, `funnelsort-prefix` | cache-oblivious | done |
+| `aqs`     | radix/quicksort hybrid | done |
 
 - **Multikey quicksort** (Bentley and Sedgewick, 1997) is the baseline that the burstsort
   papers measure against, and burstsort uses it to sort its buckets. This implementation comes
-  from David B. Ring's [bdsort](../bdsort).
+  from David B. Ring's [bdsort](https://github.com/nlfiedler/bdsort).
 - **Burstsort** builds a trie of the strings' leading bytes whose leaves are buckets; a bucket
   that grows too large *bursts* into a new trie node. Its thresholds are tuned to the cache
   size, so it is cache-*conscious*. `burstsort` is the original pointer-based version (Sinha
@@ -35,6 +36,15 @@ Every algorithm sorts an array of pointers to NUL-terminated strings into unsign
   Vinther (2007): α = 16, d = 2, base case below 400. `funnelsort-prefix` sorts elements that
   carry the first 8 bytes of each string next to its pointer, as CPL-burstsort does (Sinha et
   al., 2006), so most comparisons don't have to follow the pointer.
+- **Adaptive quicksort** (Callaghan, Li and Waddington, Oracle, US patent 7,680,791, 2005)
+  alternates two steps. A three-way quicksort partition records where each string first
+  differs from the pivot, so each side knows how many leading bytes its strings share and
+  later comparisons skip them (*common prefix skipping*). Then each side is distributed on its
+  next byte into 256 buckets (one MSD radix step), and each bucket is partitioned again. Each
+  element carries 8 bytes of its string from near the common prefix (*key substring
+  caching*), refreshed only when the prefix moves past them. `aqs` follows the patent's
+  pseudo-code, which runs the radix step after every partition; the text's alternative, a
+  radix step only when the prefix grew, is 1.2–2.7× slower here (`-DRADIX_ALWAYS=0`).
 
 ## Building
 
@@ -52,23 +62,23 @@ build/bench [-r REPEAT] [-a NAME,...] FILE   # time algorithms on any file of li
 
 Best of 3 runs, in seconds, one thread. Apple M6 (20 MiB L2), 64 MiB generated data sets:
 
-| Data set | lines | qsort | mkqsort | burstsort | burstsort-sb | cpburstsort | funnelsort | funnelsort-prefix |
-|----------|------:|------:|--------:|----------:|-------------:|------------:|-----------:|------------------:|
-| random   | 5.8 M | 0.793 | 0.355 | **0.161** | 0.266 | 0.256 | 1.017 | 0.369 |
-| genome   | 6.7 M | 1.120 | 0.390 | **0.218** | 0.267 | 0.255 | 1.613 | 0.559 |
-| words    | 11.4 M | 0.805 | 0.389 | **0.195** | 0.248 | 0.246 | 2.031 | 0.611 |
-| unique   | 6.9 M | 1.161 | 0.452 | **0.250** | 0.320 | 0.298 | 1.337 | 0.429 |
-| url      | 2.0 M | 0.498 | 0.139 | **0.123** | 0.163 | 0.154 | 0.585 | 0.385 |
-| records  | 0.7 M | 0.089 | 0.037 | **0.025** | 0.035 | 0.035 | 0.125 | 0.037 |
+| Data set | lines | qsort | mkqsort | burstsort | burstsort-sb | cpburstsort | funnelsort | funnelsort-prefix | aqs |
+|----------|------:|------:|--------:|----------:|-------------:|------------:|-----------:|------------------:|----:|
+| random   | 5.8 M | 0.793 | 0.355 | 0.161 | 0.266 | 0.256 | 1.017 | 0.369 | **0.119** |
+| genome   | 6.7 M | 1.120 | 0.390 | **0.218** | 0.267 | 0.255 | 1.613 | 0.559 | 0.410 |
+| words    | 11.4 M | 0.805 | 0.389 | **0.195** | 0.248 | 0.246 | 2.031 | 0.611 | 0.235 |
+| unique   | 6.9 M | 1.161 | 0.452 | 0.250 | 0.320 | 0.298 | 1.337 | 0.429 | **0.214** |
+| url      | 2.0 M | 0.498 | 0.139 | **0.123** | 0.163 | 0.154 | 0.585 | 0.385 | 0.131 |
+| records  | 0.7 M | 0.089 | 0.037 | 0.025 | 0.035 | 0.035 | 0.125 | 0.037 | **0.016** |
 
 Intel Xeon E5-2697 v3 (256 KiB L2 per core), 256 MiB data sets, one run:
 
-| Data set | qsort | mkqsort | burstsort | cpburstsort | funnelsort | funnelsort-prefix |
-|----------|------:|--------:|----------:|------------:|-----------:|------------------:|
-| url      | 4.432 | 3.330 | 2.459 | **1.986** | 3.000 | 3.578 |
-| random   | 10.706 | 6.547 | 3.434 | **3.220** | 8.023 | 3.799 |
-| genome   | 11.169 | 7.912 | 5.144 | **2.916** | 9.282 | 8.193 |
-| words    | 15.358 | 7.551 | 4.905 | **2.930** | 11.712 | 7.317 |
+| Data set | qsort | mkqsort | burstsort | cpburstsort | funnelsort | funnelsort-prefix | aqs |
+|----------|------:|--------:|----------:|------------:|-----------:|------------------:|----:|
+| url      | 4.432 | 3.330 | 2.459 | **1.986** | 3.000 | 3.578 | 1.947 |
+| random   | 10.706 | 6.547 | 3.434 | 3.220 | 8.023 | 3.799 | **2.476** |
+| genome   | 11.169 | 7.912 | 5.144 | **2.916** | 9.282 | 8.193 | 6.886 |
+| words    | 15.358 | 7.551 | 4.905 | **2.930** | 11.712 | 7.317 | 3.394 |
 
 Burstsort is close to twice as fast as multikey quicksort on both machines, as the 2004
 paper found. The later refinements both aim to cut cache misses by copying strings next to
@@ -88,6 +98,16 @@ most where 8 bytes usually settle a comparison (random, unique: 2.2–3.1×). It
 URLs, whose first 8 bytes are nearly always `http://w`. On the Xeon, moving 16-byte elements
 instead of 8-byte pointers makes URLs slower.
 
+Adaptive quicksort (`aqs`) was timed in a later run than the other columns; between runs
+their times moved by up to 8% on the M6 and 12% on the Xeon. It is the fastest sort here on
+random, unique and records on the M6, and on random on the Xeon, by 1.2–1.6× over the best of
+the others. In those data sets strings differ early: one partition and one radix step, both
+working from the cached bytes, separate most of them without following the pointers. It is
+close to the best on words and URLs, and much slower on genome (1.9× burstsort on the M6, 2.4×
+cpburstsort on the Xeon), probably because genome strings use only four letters: a radix step
+makes at most four buckets and consumes one byte, so it takes many more rounds of partitioning
+than text does. (I haven't measured that.)
+
 ## References
 
 - J. L. Bentley and R. Sedgewick. *Fast Algorithms for Sorting and Searching Strings.* SODA 1997.
@@ -103,6 +123,8 @@ instead of 8-byte pointers makes URLs slower.
   (extended version 2009): lazy funnelsort.
 - G. S. Brodal, R. Fagerberg and K. Vinther. *Engineering a Cache-Oblivious Sorting
   Algorithm.* ACM JEA 12, 2007.
+- M. D. Callaghan, W. Z. Li and W. H. Waddington. *Method for Sorting Data Using Common
+  Prefix Bytes.* US patent 7,680,791 B2 (Oracle), filed 2005, granted 2010, expired 2025.
 
 ## License
 

@@ -23,6 +23,7 @@ const narabe_algorithm narabe_algorithms[] = {
 	{"cpburstsort", narabe_cpburstsort},
 	{"funnelsort", narabe_funnelsort},
 	{"funnelsort-prefix", narabe_funnelsort_prefix},
+	{"aqs", narabe_aqs},
 	{NULL, NULL},
 };
 
