@@ -71,6 +71,9 @@ tar --no-xattrs --exclude=./build --exclude=./.git -cf - . | docker [--context y
   ranges are an explicit stack of tasks (quicksort or radix step), sorted in place, so their
   order doesn't matter. `CACHE_BYTES`, `RADIX_ALWAYS` (patent text vs pseudo-code) and
   `INSERT_MAX` can be overridden with `-D`.
+- `src/mkqsort_cache.c`: caching multikey quicksort (Bingmann et al. 2017, §6.2): elements
+  `{pointer, 8 bytes at depth}` partitioned by whole 64-bit values; only the equal set reloads
+  its cache. Same explicit task stack as `aqs.c`. `INSERT_MAX` can be overridden with `-D`.
 - `src/mkqsort.c`: multikey quicksort, copied from bdsort (David B. Ring's copyright).
 - `tests/unit_tests.c`: runs each algorithm over edge cases and random inputs and checks the
   output against qsort, including that the output is a permutation of the input pointers.

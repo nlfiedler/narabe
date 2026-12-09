@@ -36,5 +36,6 @@ int narabe_cpburstsort(unsigned char **strings, size_t n);
 int narabe_funnelsort(unsigned char **strings, size_t n);
 int narabe_funnelsort_prefix(unsigned char **strings, size_t n);
 int narabe_aqs(unsigned char **strings, size_t n);
+int narabe_mkqsort_cache8(unsigned char **strings, size_t n);
 
 #endif
