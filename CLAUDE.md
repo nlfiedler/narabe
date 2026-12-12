@@ -10,8 +10,8 @@ project `../burstsort4j`, which is useful for what was tried but is old and not 
 The user is not fluent in C; explain C-specific reasoning in plain terms when reporting changes.
 
 Implement from the papers, not from other people's code. The PDFs (not in the repo, for
-copyright reasons) are in `~/Downloads/sorting/`; the README's References section lists them.
-Name the paper and section a piece of code follows in a comment near it.
+copyright reasons) are in `/Volumes/shared/Research/Sorting/`; the README's References section
+lists them. Name the paper and section a piece of code follows in a comment near it.
 
 Results differ by machine: on Apple silicon, plain P-burstsort beats the copying variants; on
 the x86_64 Xeon (`yubaba`), CP-burstsort wins as the papers report. Benchmark on both before
@@ -74,6 +74,14 @@ tar --no-xattrs --exclude=./build --exclude=./.git -cf - . | docker [--context y
 - `src/mkqsort_cache.c`: caching multikey quicksort (Bingmann et al. 2017, §6.2): elements
   `{pointer, 8 bytes at depth}` partitioned by whole 64-bit values; only the equal set reloads
   its cache. Same explicit task stack as `aqs.c`. `INSERT_MAX` can be overridden with `-D`.
+- `src/msdradix.c`: MSD radix sort (Kärkkäinen and Rantala, SPIRE 2008): `msd-ce2` (count,
+  oracle, loop fission; §5), `msd-ce2s` (two-byte keys from 2^16 strings up; §7) and `msd-db`
+  (block-list buckets whose blocks come from the consumed front of the input plus a pool of
+  `POOL` blocks; §6 and JACM 2006 Appendix B). In `msd-db` a block is a number: below `S` a
+  stretch of the input, from `S` on a pool block; `owner`/`loc` let the copy back move a bucket
+  block out of a stretch it is about to overwrite. `INSERT_BELOW`, `LOOP_FISSION` (0 = CE1),
+  `SUPER_MIN`, `DB_MIN`, `BLOCK` and `POOL` can be overridden with `-D`; tiny `BLOCK`/`DB_MIN`
+  (e.g. 4) make the unit tests stress the block code.
 - `src/mkqsort.c`: multikey quicksort, copied from bdsort (David B. Ring's copyright).
 - `tests/unit_tests.c`: runs each algorithm over edge cases and random inputs and checks the
   output against qsort, including that the output is a permutation of the input pointers.

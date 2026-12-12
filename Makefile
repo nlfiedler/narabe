@@ -15,7 +15,7 @@ SANITIZE = -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 # Build output; override to keep several builds side by side.
 BUILD ?= build
 
-LIB_SRC = src/algorithms.c src/alloc.c src/aqs.c src/burstsort.c src/cpburstsort.c src/funnelsort.c src/mkqsort.c src/mkqsort_cache.c
+LIB_SRC = src/algorithms.c src/alloc.c src/aqs.c src/burstsort.c src/cpburstsort.c src/funnelsort.c src/mkqsort.c src/mkqsort_cache.c src/msdradix.c
 LIB_OBJ = $(LIB_SRC:src/%.c=$(BUILD)/%.o)
 HEADERS = src/funnel.inc src/alloc.h src/narabe.h src/mkqsort.h
 

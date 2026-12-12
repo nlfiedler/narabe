@@ -247,7 +247,7 @@ TEST(alloc_failure) {
 	 * succeeds.  A failed sort must return -1, leave every pointer in the
 	 * array exactly once, and free everything. */
 	input in = {0};
-	random_input(&in, 30000, 12, 'a', 'c');
+	random_input(&in, 70000, 12, 'a', 'c');
 	for (const narabe_algorithm *a = narabe_algorithms; a->name; a++) {
 		for (long k = 1;; k++) {
 			unsigned char **got = pointers(&in);
@@ -274,6 +274,36 @@ TEST(alloc_failure) {
 			}
 		}
 	}
+	input_free(&in);
+}
+
+TEST(radix_blocks) {
+	/* Over 2^16 strings, so msd-db distributes into blocks and msd-ce2s
+	 * uses two-byte keys: sizes around a multiple of the block size, a
+	 * shared prefix that keeps every string in one bucket for 20 levels,
+	 * then a small alphabet that leaves most buckets empty. */
+	static const size_t sizes[] = {65536, 66559, 66560, 66561, 100003};
+	for (size_t c = 0; c < sizeof sizes / sizeof sizes[0]; c++) {
+		input in = {0};
+		unsigned char buf[40];
+		memset(buf, 'r', 20);
+		for (size_t i = 0; i < sizes[c]; i++) {
+			size_t len = 20 + (size_t)(rng() % 13);
+			for (size_t j = 20; j < len; j++) {
+				buf[j] = (unsigned char)(j % 2 ? 'a' + rng() % 3 : 0xfe);
+			}
+			input_add(&in, buf, len);
+		}
+		char what[64];
+		snprintf(what, sizeof what, "n=%zu, shared prefix", sizes[c]);
+		check_all(&in, what);
+		input_free(&in);
+	}
+	input in = {0};
+	for (int i = 0; i < 70000; i++) {
+		input_add_str(&in, "same");
+	}
+	check_all(&in, "70000 equal strings");
 	input_free(&in);
 }
 
@@ -342,6 +372,7 @@ int main(int argc, char *argv[]) {
 	RUN(all_equal);
 	RUN(prefixes);
 	RUN(high_bytes);
+	RUN(radix_blocks);
 	RUN(long_common_prefix);
 	RUN(random);
 	RUN(sorted_and_reversed);

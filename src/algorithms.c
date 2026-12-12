@@ -25,6 +25,9 @@ const narabe_algorithm narabe_algorithms[] = {
 	{"funnelsort", narabe_funnelsort},
 	{"funnelsort-prefix", narabe_funnelsort_prefix},
 	{"aqs", narabe_aqs},
+	{"msd-ce2", narabe_msd_ce2},
+	{"msd-ce2s", narabe_msd_ce2s},
+	{"msd-db", narabe_msd_db},
 	{NULL, NULL},
 };
 
