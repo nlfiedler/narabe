@@ -86,10 +86,15 @@ tar --no-xattrs --exclude=./build --exclude=./.git -cf - . | docker [--context y
   `MCE_MIN` strings up, the key is a group of bytes packed by EMCE (Algorithm 1) into a number
   below `MCE_RADIX`, kept in the uint16 oracle. Statistics (`nmin`/`nmax` = the paper's
   c_ch-/c_ch+) come from every string, `MCE_BATCH` positions per pass; a common prefix is
-  skipped first; `done[key]` marks buckets whose strings ended in the group. The paper's
-  sampling (AMCE, §5) is not done yet. `MCE_MIN`, `MCE_RADIX`, `MCE_BATCH` and
-  `MCE_GROUP_MAX` can be overridden with `-D`; `-DMCE_MIN=32 -DMCE_RADIX=300 -DMCE_BATCH=2
-  -DMCE_GROUP_MAX=3` makes the unit tests stress it.
+  skipped first; `done[key]` marks buckets whose strings ended in the group. `msd-amce`
+  (§5) gathers them from a sample instead (`mce_step(..., sampled)`), with keys below
+  `MCE_RADIX / 2`: `amce_slot` puts a covered string with key k in bucket 2k + 1 and an
+  uncovered one in the even bucket next to it (not the paper's way; the comment has the
+  proof), and even buckets are pushed with `exact` set, to be sorted again from the step's
+  depth with statistics from every string. `MCE_MIN`, `MCE_RADIX` (>= 513), `MCE_BATCH`,
+  `MCE_GROUP_MAX`, `MCE_SAMPLE_MIN` and `MCE_SAMPLE_MAX` can be overridden with `-D`;
+  `-DMCE_MIN=32 -DMCE_RADIX=600 -DMCE_BATCH=2 -DMCE_GROUP_MAX=3 -DMCE_SAMPLE_MIN=3
+  -DMCE_SAMPLE_MAX=10` makes the unit tests stress both, uncovered strings included.
 - `src/mkqsort.c`: multikey quicksort, copied from bdsort (David B. Ring's copyright).
 - `tests/unit_tests.c`: runs each algorithm over edge cases and random inputs and checks the
   output against qsort, including that the output is a permutation of the input pointers.

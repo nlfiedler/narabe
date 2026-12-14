@@ -38,10 +38,10 @@
  * msd-mce: CE2 whose key is a group of several bytes packed into one
  * number below MCE_RADIX, by the order-preserving Enhanced Multi-Character
  * Encoding (EMCE) of Jin, Qian and Zhou, "Efficient String Sort with
- * Multi-Character Encoding and Adaptive Sampling" (SIGMOD 2021, §3.3-4).
- * The paper builds the encoding from a sample (AMCE, §5); this builds it
- * from every string of the range, so no string can fall outside it.  See
- * mce_step.
+ * Multi-Character Encoding and Adaptive Sampling" (SIGMOD 2021, §3.3-4),
+ * built from every string of the range.  msd-amce builds it from a sample
+ * (AMCE, §5), and puts the strings the sample doesn't cover in buckets of
+ * their own between the others, which are sorted again.  See mce_step.
  *
  * Pending ranges are kept on an explicit stack instead of recursing, as in
  * aqs.c; each range is sorted in place, so their order doesn't matter.
@@ -97,8 +97,13 @@
  * msd-mce.  Jin et al. §6.5: MCE only for ranges of 50K strings or more
  * (CE2 below), and at most 65,536 buckets.  MCE_BATCH is how many positions
  * each pass over the strings gathers statistics for (§4.2, Algorithm 3's
- * b; no value is given; 4 did best of 2, 4, 8 and 16 here on most data).  MCE_GROUP_MAX caps the bytes in one key (not in
- * the paper, which reports groups of 3 to 25 bytes, §6.3).
+ * b; no value is given; 4 did best of 2, 4, 8 and 16 here on most data).
+ * MCE_GROUP_MAX caps the bytes in one key (not in the paper, which reports
+ * groups of 3 to 25 bytes, §6.3).
+ *
+ * msd-amce samples 0.2% of a range, at least MCE_SAMPLE_MIN and at most
+ * MCE_SAMPLE_MAX strings (§6.5: "no difference once the sample rate hit
+ * 0.2% ... keeping a minimum of 500", and 40,000 for large data sets).
  */
 #ifndef MCE_MIN
 #define MCE_MIN 50000
@@ -112,12 +117,22 @@
 #ifndef MCE_GROUP_MAX
 #define MCE_GROUP_MAX 32
 #endif
+#ifndef MCE_SAMPLE_MIN
+#define MCE_SAMPLE_MIN 500
+#endif
+#ifndef MCE_SAMPLE_MAX
+#define MCE_SAMPLE_MAX 40000
+#endif
+#define MCE_SAMPLE_RATE 500     /* 1 in 500 strings */
 
-#if MCE_RADIX < 256 || MCE_RADIX > 65536
-#error "MCE_RADIX must be from 256 to 65536"
+#if MCE_RADIX < 513 || MCE_RADIX > 65536
+#error "MCE_RADIX must be from 513 to 65536 (msd-amce: 256 keys in half)"
 #endif
 #if MCE_MIN < INSERT_BELOW || MCE_BATCH < 1 || MCE_GROUP_MAX < 1
 #error "bad MCE_MIN, MCE_BATCH or MCE_GROUP_MAX"
+#endif
+#if MCE_SAMPLE_MIN < 1 || MCE_SAMPLE_MAX < MCE_SAMPLE_MIN
+#error "bad MCE_SAMPLE_MIN or MCE_SAMPLE_MAX"
 #endif
 
 #if POOL < 258
@@ -135,7 +150,7 @@
 
 typedef unsigned char uchar;
 
-enum variant { CE2, CE2S, DB, MCE };
+enum variant { CE2, CE2S, DB, MCE, AMCE };
 
 /*
  * msd-mce's statistics, by position p from the start of the range's
@@ -145,7 +160,9 @@ enum variant { CE2, CE2S, DB, MCE };
  * there); nmin[p][c] is ABSENT if c is not seen at p.  ul[p] lists the
  * bytes seen at p in order (the paper's UL_p), nul[p] of them; byte 0
  * means some string ends at p.  G[j][c] is the translation function G of
- * the j-th byte of the group (§3.3).
+ * the j-th byte of the group (§3.3), and lo[j][c] and hi[j][c] the least
+ * and greatest key of the group's suffixes from there that start with c
+ * (Ω and O).
  */
 #define MCE_ROWS (MCE_GROUP_MAX + 2 * MCE_BATCH)
 #define ABSENT 0x100
@@ -156,13 +173,16 @@ typedef struct {
 	uint8_t ul[MCE_ROWS][256];
 	uint16_t nul[MCE_ROWS];
 	int32_t G[MCE_GROUP_MAX][256];
+	int32_t lo[MCE_GROUP_MAX][256], hi[MCE_GROUP_MAX][256];
 	uint8_t done[MCE_RADIX];     /* keys of strings that end in the group */
 } mce_tables;
 
-/* Strings a[0, n), whose first `depth` bytes are all equal. */
+/* Strings a[0, n), whose first `depth` bytes are all equal.  For
+ * msd-amce, `exact` asks for statistics from every string (see mce_step). */
 typedef struct {
 	uchar **a;
 	size_t n, depth;
+	int exact;
 } task;
 
 typedef struct {
@@ -171,6 +191,8 @@ typedef struct {
 	void *oracle;        /* n bytes, or n uint16_t for CE2-S */
 	size_t *end16;       /* CE2-S, MCE: 65,536 bucket counts */
 	mce_tables *mce;
+	uchar **sample;      /* AMCE: MCE_SAMPLE_MAX pointers */
+	uint64_t rng;
 	task *stack;
 	size_t top, cap;
 	/* DB: the pool, and tables indexed by block (see db_step). */
@@ -212,7 +234,7 @@ static int push_buckets(context *ctx, uchar **a, const size_t *end,
 		size_t lo = end[c - 1], k = end[c] - lo;
 		/* The last byte of the key is 0 if the string ended in it. */
 		if (k > 1 && (c & 0xff) != 0 &&
-		    push(ctx, (task){a + lo, k, depth + (size_t)bits / 8})) {
+		    push(ctx, (task){a + lo, k, depth + (size_t)bits / 8, 0})) {
 			return -1;
 		}
 	}
@@ -461,7 +483,7 @@ static void mce_scan(mce_tables *t, uchar **a, size_t n, size_t depth,
 /*
  * EMCE, Jin et al. §3.3, Algorithm 1, for the group of positions
  * [g0, g0 + m): fill G[0, m) and return the radix, the largest key + 1
- * (Corollary 4.1), or MCE_RADIX + 1 if that would exceed MCE_RADIX.
+ * (Corollary 4.1), or limit + 1 if that would exceed limit.
  *
  * From the last position back, each byte c at a position gets lo and hi,
  * the least and greatest key of the group's suffixes that start with c
@@ -472,19 +494,20 @@ static void mce_scan(mce_tables *t, uchar **a, size_t n, size_t depth,
  * byte 0 there, which is first, so its suffix's key is 0.  At the last
  * position of the group nothing follows, so lo = hi = G(c).
  *
- * Giving up as soon as some hi reaches MCE_RADIX is safe: the keys of a
+ * Giving up as soon as some hi reaches limit is safe: the keys of a
  * position's bytes cover at least as many values as those of the next
  * position.  (Every string reaching p + 1 has a byte c != 0 at p, so the
  * ranges of the bytes c at p together span all of p + 1's range [0, r),
  * and they don't overlap, so they are r values or more.)
  */
-static uint32_t emce(mce_tables *t, size_t g0, size_t m) {
-	int32_t lo[2][256], hi[2][256], h = -1;
+static uint32_t emce(mce_tables *t, size_t g0, size_t m, int32_t limit) {
+	int32_t h = -1;
 	for (size_t j = m; j-- > 0;) {
 		size_t p = g0 + j;
-		int32_t *L = lo[j & 1], *H = hi[j & 1];
-		const int32_t *nl = lo[~j & 1], *nh = hi[~j & 1];
+		int32_t *L = t->lo[j], *H = t->hi[j];
 		int last = j + 1 == m;
+		const int32_t *nl = last ? NULL : t->lo[j + 1];
+		const int32_t *nh = last ? NULL : t->hi[j + 1];
 		h = -1;
 		for (size_t k = 0; k < t->nul[p]; k++) {
 			uchar c = t->ul[p][k];
@@ -495,8 +518,8 @@ static uint32_t emce(mce_tables *t, size_t g0, size_t m) {
 			} else {
 				h = l;
 			}
-			if (h >= MCE_RADIX) {
-				return MCE_RADIX + 1;
+			if (h >= limit) {
+				return (uint32_t)limit + 1;
 			}
 			t->G[j][c] = g;
 			L[c] = l;
@@ -507,28 +530,22 @@ static uint32_t emce(mce_tables *t, size_t g0, size_t m) {
 }
 
 /*
- * msd-mce: one distribution of a[0, n) by a key made of several bytes from
- * depth on.
- *
- * First the group: positions whose only byte is the same non-zero byte in
+ * Find the group for the strings a[0, n) from *depth on (Jin et al. §4.2,
+ * Algorithm 3): positions whose only byte is the same non-zero byte in
  * every string (a common prefix) are skipped, and the group grows from the
  * next position one position at a time while EMCE's radix stays within
- * MCE_RADIX (Algorithm 3).  Statistics are gathered MCE_BATCH positions
- * per pass.  Encoding is order preserving (Lemma 3.5), so equal keys mean
- * equal bytes in the group, and a string's key orders it among the others.
- *
- * Then CE2 by key: the key of each string is the sum of G over its bytes
- * in the group, up to its end (formula 1), kept in the oracle.  A bucket
- * whose strings ended in the group is sorted; the others go on at the
- * byte after the group.
+ * limit.  Statistics are gathered MCE_BATCH positions per pass; after
+ * a whole batch of common prefix, *depth moves past it and they start over.
+ * Sets *lcp and *m (the group is [*lcp, *lcp + *m) from *depth), leaves the
+ * encoding in t and returns the radix, or 0 if every string ends at the
+ * first position after the common prefix.
  */
-static int mce_step(context *ctx, uchar **a, size_t n, size_t depth) {
-	mce_tables *t = ctx->mce;
+static uint32_t mce_group(mce_tables *t, uchar **a, size_t n, size_t *depth,
+                          int32_t limit, size_t *lcp_out, size_t *m_out) {
 	size_t lcp = 0, scanned = 0, m = 0;
-	uint32_t radix;
 	while (m < MCE_GROUP_MAX) {
 		if (lcp + m == scanned) {
-			mce_scan(t, a, n, depth, scanned, scanned + MCE_BATCH);
+			mce_scan(t, a, n, *depth, scanned, scanned + MCE_BATCH);
 			scanned += MCE_BATCH;
 		}
 		size_t p = lcp + m;
@@ -537,42 +554,182 @@ static int mce_step(context *ctx, uchar **a, size_t n, size_t depth) {
 		}
 		if (m == 0 && t->nul[p] == 1) {
 			if (t->ul[p][0] == 0) {
-				return 0;           /* every string ends at p: all equal */
+				return 0;           /* every string ends at p */
 			}
 			if (++lcp == scanned) {
-				/* A batch of common prefix: start over after it. */
-				depth += scanned;
+				*depth += scanned;
 				lcp = scanned = 0;
 			}
 			continue;
 		}
-		if (emce(t, lcp, m + 1) > MCE_RADIX) {
+		if (emce(t, lcp, m + 1, limit) > (uint32_t)limit) {
 			break;
 		}
 		m++;
 	}
 	/* m >= 1: a single position has at most 256 bytes. */
-	radix = emce(t, lcp, m);
-	assert(m >= 1 && radix <= MCE_RADIX);
+	uint32_t radix = emce(t, lcp, m, limit);
+	assert(m >= 1 && radix <= (uint32_t)limit);
+	*lcp_out = lcp;
+	*m_out = m;
+	return radix;
+}
+
+/*
+ * msd-amce: the bucket of a string s whose bytes from the common prefix on
+ * are g, when the encoding came from a sample and may not cover s.  A
+ * covered string with key k goes in bucket 2k + 1; one that is not goes in
+ * an even bucket, next to the covered strings it lies between.
+ *
+ * The encoding orders correctly every string whose bytes, at each position
+ * of the group, are in UL there and within [c_ch-, c_ch+] of the byte
+ * before (for the first byte, of UL; Lemmas 3.2-3.5 use nothing else).  At
+ * the first byte x that is not, with c the byte before (Encoding Filling,
+ * §5.2.2):
+ *   x < c_ch-:            the least covered string with s's bytes so far
+ *                         has key lo(c_ch-) and is greater than s;
+ *   x > c_ch+:            the greatest has key hi(c_ch+) and is less;
+ *   in between, not in UL: the greatest covered string with s's bytes so
+ *                         far and then c', the greatest byte in UL below x,
+ *                         has key hi(c') and is less than s, and the next
+ *                         covered string is greater.
+ * In each case s is greater than every covered string with a smaller key
+ * and less than every one with a greater key, so it goes just below (2k)
+ * or above (2k + 2) the bucket of key k.  Common prefix bytes are
+ * positions with one byte, so a string that leaves the prefix goes before
+ * or after every covered string.
+ *
+ * Two uncovered strings in different buckets are in order too: if s is
+ * after the greatest covered string z with key k and t before the least
+ * covered string z' with key k' > k, both are between z and z'.  z and z'
+ * differ first at a position d; z is the greatest covered string with s's
+ * bytes before its filled position, so z' doesn't share them, and d is
+ * before that position, and likewise before t's.  So s has z's bytes up to
+ * d and t has z''s, and s < t.
+ *
+ * The paper instead puts s in the bucket of k itself, which is then sorted
+ * again (and makes the gaps between keys an option, §5.3); here a few rare
+ * strings next to a large bucket of a common one made that costly.  Sets
+ * *ended if s is covered and ended in the group.
+ */
+static uint32_t amce_slot(const mce_tables *t, const uchar *s,
+                          const uchar *pre, size_t skip, size_t g0, size_t m,
+                          uint32_t radix, int *ended) {
+	for (size_t k = 0; k < skip; k++) {
+		if (s[k] != pre[k]) {
+			return s[k] < pre[k] ? 0 : 2 * radix;
+		}
+	}
+	const uchar *g = s + skip;
+	int least = t->ul[g0][0], most = t->ul[g0][t->nul[g0] - 1];
+	int32_t key = 0;
+	for (size_t j = 0; j < m; j++) {
+		size_t p = g0 + j;
+		uchar x = g[j];
+		if (x < least) {
+			return 2 * (uint32_t)(key + t->lo[j][least]);
+		}
+		if (x > most) {
+			return 2 * (uint32_t)(key + t->hi[j][most]) + 2;
+		}
+		if (t->nmin[p][x] == ABSENT) {
+			int c = x - 1;          /* least is in UL and below x */
+			while (t->nmin[p][c] == ABSENT) {
+				c--;
+			}
+			return 2 * (uint32_t)(key + t->hi[j][c]) + 2;
+		}
+		key += t->G[j][x];
+		if (!x) {
+			*ended = 1;
+			break;
+		}
+		least = t->nmin[p][x];
+		most = t->nmax[p][x];
+	}
+	return 2 * (uint32_t)key + 1;
+}
+
+/*
+ * One distribution of a[0, n) by a key made of several bytes from depth on
+ * (Jin et al. §4.2).  The encoding comes from every string (msd-mce, and
+ * msd-amce's `exact` tasks), or from a sample of them (msd-amce).
+ * Encoding is order preserving (Lemma 3.5), so equal keys mean equal bytes
+ * in the group, and a string's key orders it among the others.
+ *
+ * Then CE2 by key: the key of each string is the sum of G over its bytes
+ * in the group, up to its end (formula 1), kept in the oracle.  A bucket
+ * whose strings ended in the group is sorted; the others go on at the
+ * byte after the group.  With a sample, the keys are limited to half of
+ * MCE_RADIX and the buckets are amce_slot's.  A bucket of strings the
+ * sample doesn't cover is sorted again from `depth`, with statistics from
+ * all its strings, so that it can't come back here.  (The paper says such
+ * a bucket is sorted by one byte or with an updated encoding, §5.2.1, but
+ * not how.)
+ */
+static int mce_step(context *ctx, uchar **a, size_t n, size_t depth,
+                    int sampled) {
+	mce_tables *t = ctx->mce;
+	size_t base = depth, lcp, m, ns = n;
+	uchar **from = a;
+	if (sampled) {
+		/* Random strings, chosen with replacement. */
+		ns = n / MCE_SAMPLE_RATE;
+		ns = ns < MCE_SAMPLE_MIN ? MCE_SAMPLE_MIN
+		   : ns > MCE_SAMPLE_MAX ? MCE_SAMPLE_MAX : ns;
+		for (size_t i = 0; i < ns; i++) {
+			ctx->rng ^= ctx->rng << 13;
+			ctx->rng ^= ctx->rng >> 7;
+			ctx->rng ^= ctx->rng << 17;
+			ctx->sample[i] = a[ctx->rng % n];
+		}
+		from = ctx->sample;
+	}
+	int32_t limit = sampled ? (MCE_RADIX - 1) / 2 : MCE_RADIX;
+	uint32_t radix = mce_group(t, from, ns, &depth, limit, &lcp, &m);
+	if (radix == 0) {
+		if (sampled) {
+			return mce_step(ctx, a, n, base, 0);
+		}
+		return 0;                   /* all strings are equal */
+	}
+	size_t skip = depth + lcp - base;
+	size_t after = depth + lcp + m;
 
 	uint16_t *o = ctx->oracle;
 	size_t *end = ctx->end16;
-	memset(t->done, 0, radix);
-	for (size_t i = 0; i < n; i++) {
-		const uchar *s = a[i] + depth + lcp;
-		int32_t key = 0;
-		size_t j = 0;
-		for (; j < m; j++) {
-			uchar c = s[j];
-			key += t->G[j][c];
-			if (!c) {
-				break;
+	if (sampled) {
+		radix = 2 * radix + 1;      /* buckets, not keys */
+		memset(t->done, 0, radix);
+		const uchar *pre = from[0] + base;
+		for (size_t i = 0; i < n; i++) {
+			int ended = 0;
+			uint32_t slot = amce_slot(t, a[i] + base, pre, skip, lcp, m,
+			                          radix / 2, &ended);
+			assert(slot < radix);
+			o[i] = (uint16_t)slot;
+			if (ended) {
+				t->done[slot] = 1;
 			}
 		}
-		assert(key >= 0 && (uint32_t)key < radix);
-		o[i] = (uint16_t)key;
-		if (j < m) {
-			t->done[key] = 1;
+	} else {
+		memset(t->done, 0, radix);
+		for (size_t i = 0; i < n; i++) {
+			const uchar *s = a[i] + depth + lcp;
+			int32_t key = 0;
+			size_t j = 0;
+			for (; j < m; j++) {
+				uchar c = s[j];
+				key += t->G[j][c];
+				if (!c) {
+					break;
+				}
+			}
+			assert(key >= 0 && (uint32_t)key < radix);
+			o[i] = (uint16_t)key;
+			if (j < m) {
+				t->done[key] = 1;
+			}
 		}
 	}
 	memset(end, 0, radix * sizeof *end);
@@ -590,8 +747,17 @@ static int mce_step(context *ctx, uchar **a, size_t n, size_t depth) {
 	memcpy(a, ctx->tmp, n * sizeof *a);
 	for (size_t c = 0, lo = 0; c < radix; lo = end[c++]) {
 		size_t k = end[c] - lo;
-		if (k > 1 && !t->done[c] &&
-		    push(ctx, (task){a + lo, k, depth + lcp + m})) {
+		if (k < 2) {
+			continue;
+		}
+		task next = {a + lo, k, after, 0};
+		if (sampled && c % 2 == 0) {
+			next.depth = base;
+			next.exact = 1;
+		} else if (t->done[c]) {
+			continue;
+		}
+		if (push(ctx, next)) {
 			return -1;
 		}
 	}
@@ -606,8 +772,9 @@ static int step(context *ctx, task t) {
 	if (ctx->variant == DB && t.n >= DB_MIN) {
 		return db_step(ctx, t.a, t.n, t.depth);
 	}
-	if (ctx->variant == MCE && t.n >= MCE_MIN) {
-		return mce_step(ctx, t.a, t.n, t.depth);
+	if ((ctx->variant == MCE || ctx->variant == AMCE) && t.n >= MCE_MIN) {
+		return mce_step(ctx, t.a, t.n, t.depth,
+		                ctx->variant == AMCE && !t.exact);
 	}
 	if (ctx->variant == CE2S && t.n >= SUPER_MIN) {
 		return ce2s_step(ctx, t.a, t.n, t.depth);
@@ -627,7 +794,8 @@ static int msd_sort(uchar **strings, size_t n, enum variant variant) {
 	size_t ntmp = variant == DB && n > DB_MIN ? DB_MIN : n;
 	int rc = -1;
 	ctx.tmp = nb_malloc(ntmp * sizeof *ctx.tmp);
-	int wide = variant == CE2S || variant == MCE;
+	int mce = variant == MCE || variant == AMCE;
+	int wide = variant == CE2S || mce;
 	ctx.oracle = nb_malloc(wide ? n * sizeof(uint16_t) : ntmp);
 	if (!ctx.tmp || !ctx.oracle) {
 		goto done;
@@ -638,11 +806,18 @@ static int msd_sort(uchar **strings, size_t n, enum variant variant) {
 			goto done;
 		}
 	}
-	if (variant == MCE && n >= MCE_MIN) {
+	if (mce && n >= MCE_MIN) {
 		ctx.end16 = nb_malloc(65536 * sizeof *ctx.end16);
 		ctx.mce = nb_malloc(sizeof *ctx.mce);
 		if (!ctx.end16 || !ctx.mce) {
 			goto done;
+		}
+		if (variant == AMCE) {
+			ctx.sample = nb_malloc(MCE_SAMPLE_MAX * sizeof *ctx.sample);
+			if (!ctx.sample) {
+				goto done;
+			}
+			ctx.rng = 0x9e3779b97f4a7c15u;
 		}
 	}
 	if (variant == DB && n >= DB_MIN) {
@@ -656,7 +831,7 @@ static int msd_sort(uchar **strings, size_t n, enum variant variant) {
 		ctx.next = ctx.owner + m;
 		ctx.freestk = ctx.next + m;
 	}
-	rc = push(&ctx, (task){strings, n, 0});
+	rc = push(&ctx, (task){strings, n, 0, 0});
 	while (rc == 0 && ctx.top > 0) {
 		rc = step(&ctx, ctx.stack[--ctx.top]);
 	}
@@ -665,6 +840,7 @@ done:
 	nb_free(ctx.stack);
 	nb_free(ctx.loc);
 	nb_free(ctx.pool);
+	nb_free(ctx.sample);
 	nb_free(ctx.mce);
 	nb_free(ctx.end16);
 	nb_free(ctx.oracle);
@@ -686,4 +862,8 @@ int narabe_msd_db(uchar **strings, size_t n) {
 
 int narabe_msd_mce(uchar **strings, size_t n) {
 	return msd_sort(strings, n, MCE);
+}
+
+int narabe_msd_amce(uchar **strings, size_t n) {
+	return msd_sort(strings, n, AMCE);
 }

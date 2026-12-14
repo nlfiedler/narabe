@@ -18,7 +18,7 @@ Every algorithm sorts an array of pointers to NUL-terminated strings into unsign
 | `funnelsort`, `funnelsort-prefix` | cache-oblivious | done |
 | `aqs`     | radix/quicksort hybrid | done |
 | `msd-ce2`, `msd-ce2s`, `msd-db` | MSD radix sort | done |
-| `msd-mce` | MSD radix sort, multi-byte keys | exact encoding done; sampling next |
+| `msd-mce`, `msd-amce` | MSD radix sort, multi-byte keys | done |
 
 - **Multikey quicksort** (Bentley and Sedgewick, 1997) is the baseline that the burstsort
   papers measure against, and burstsort uses it to sort its buckets. This implementation comes
@@ -73,27 +73,36 @@ Every algorithm sorts an array of pointers to NUL-terminated strings into unsign
   letters, 8 bytes fit; for one letter that is always followed by a single other letter, the
   next byte costs nothing. `msd-mce` builds the packing (the paper's EMCE) from every string
   of a range of 50,000 or more, so it reads the strings twice per step, once to gather the
-  statistics and once to make the keys; the paper builds it from a sample (AMCE), which
-  `msd-mce` doesn't do yet.
+  statistics and once to make the keys. `msd-amce` builds it from a sample of 0.2% of the
+  strings, as the paper's AMCE does. A string the sample doesn't cover gets a bucket of its
+  own kind next to the nearest covered keys, and only those buckets are sorted again. (The
+  paper puts it in the covered key's bucket and sorts that again; on `words`, where a rare
+  word can land next to a bucket of many copies of a common one, that re-sorted a fifth of
+  the input.) The extra buckets cost a bit of each key, so `msd-amce`'s keys stay below
+  32,768.
 
-### Multi-character encoding, first measurements
+### Multi-character encoding
 
-`msd-mce` against `msd-ce2s`, 64 MiB data sets, best of 3 runs:
+`msd-mce` and `msd-amce` against `msd-ce2s`, 64 MiB data sets, best of 3 runs:
 
-| Data set | M6 `msd-ce2s` | M6 `msd-mce` | Xeon `msd-ce2s` | Xeon `msd-mce` |
-|----------|------:|------:|------:|------:|
-| random   | 0.077 | 0.094 | 0.608 | 0.677 |
-| genome   | 0.136 | 0.128 | 0.740 | 0.907 |
-| words    | 0.170 | 0.203 | 0.642 | 0.889 |
-| unique   | 0.119 | 0.124 | 0.661 | 0.798 |
-| url      | 0.127 | 0.116 | 0.407 | 0.446 |
+| Data set | M6 `ce2s` | M6 `mce` | M6 `amce` | Xeon `ce2s` | Xeon `mce` | Xeon `amce` |
+|----------|------:|------:|------:|------:|------:|------:|
+| random   | 0.068 | 0.083 | 0.075 | 0.606 | 0.686 | 0.646 |
+| genome   | 0.122 | 0.119 | **0.101** | 0.741 | 0.892 | **0.726** |
+| words    | 0.154 | 0.183 | 0.155 | **0.621** | 0.869 | 0.723 |
+| unique   | **0.104** | 0.109 | 0.107 | **0.695** | 0.814 | 0.781 |
+| url      | 0.114 | 0.104 | **0.091** | 0.414 | 0.455 | **0.359** |
 
-On genome a single step packs all 8 bytes it can into one key (4^8 = 65,536); on the other
-data sets groups are 2–8 bytes. Gathering the statistics takes 10–30% of the time on both
-machines. Without it, `msd-mce` would be 1.35–1.45× faster than `msd-ce2s` on genome and URLs
-on the M6 and 1.15–1.25× on the Xeon, about even on words and unique, and slower on random,
-where the group is 2 bytes, the same as `msd-ce2s`'s key. Sampling is what the paper uses to
-make the statistics nearly free.
+Sampling is what makes multi-character keys pay: gathering statistics from every string takes
+10–30% of `msd-mce`'s time on both machines. `msd-amce` is 1.2–1.25× faster than `msd-ce2s`
+on genome and URLs on the M6 and ties it on words and unique. On the Xeon it is 1.15× faster
+on URLs, ties on genome, and is 1.1–1.15× slower on words and unique. On random strings
+both are slower than `msd-ce2s`: about 94 printable bytes means 2 bytes per key, no more
+than `msd-ce2s` takes. The paper reports 1.47× over CE2-S on average, on a Haswell like the
+Xeon, but on data sets where its groups were 3–25 bytes long. On
+genome a step of `msd-mce` packs 8 bytes into one key (4^8 = 65,536) and `msd-amce` 7; on
+the other data sets groups are 2–8 bytes. A smaller limit on the number of buckets (4,096
+or 16,384) is slower on both machines, except URLs on the Xeon.
 
 ## Building
 
