@@ -307,6 +307,45 @@ TEST(radix_blocks) {
 	input_free(&in);
 }
 
+TEST(radix_groups) {
+	/* Over MCE_MIN strings, so msd-mce packs several bytes into one key:
+	 * correlated bytes (each follows from the one before, as in EMCE's
+	 * examples), a common prefix longer than a batch of statistics, and
+	 * short strings over every byte, many of which end inside a group. */
+	input in = {0};
+	unsigned char buf[64];
+	for (int i = 0; i < 60000; i++) {
+		size_t len = (size_t)(rng() % 41);
+		unsigned c = 'a' + (unsigned)(rng() % 4);
+		for (size_t j = 0; j < len; j++) {
+			buf[j] = (unsigned char)c;
+			c = 'a' + (c - 'a' + 5 * (unsigned)(rng() % 3)) % 26;
+		}
+		input_add(&in, buf, len);
+	}
+	check_all(&in, "correlated bytes");
+	input_free(&in);
+	memset(buf, 'x', 40);
+	for (int i = 0; i < 60000; i++) {
+		size_t len = 40 + (size_t)(rng() % 7);
+		for (size_t j = 40; j < len; j++) {
+			buf[j] = (unsigned char)(1 + rng() % 255);
+		}
+		input_add(&in, buf, len);
+	}
+	check_all(&in, "40-byte common prefix, then any byte");
+	input_free(&in);
+	for (int i = 0; i < 60000; i++) {
+		size_t len = (size_t)(rng() % 4);
+		for (size_t j = 0; j < len; j++) {
+			buf[j] = (unsigned char)(1 + rng() % 255);
+		}
+		input_add(&in, buf, len);
+	}
+	check_all(&in, "short strings over every byte");
+	input_free(&in);
+}
+
 TEST(long_common_prefix) {
 	/* Strings differ only after a 1000-byte shared prefix. */
 	input in = {0};
@@ -373,6 +412,7 @@ int main(int argc, char *argv[]) {
 	RUN(prefixes);
 	RUN(high_bytes);
 	RUN(radix_blocks);
+	RUN(radix_groups);
 	RUN(long_common_prefix);
 	RUN(random);
 	RUN(sorted_and_reversed);

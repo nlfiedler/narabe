@@ -28,6 +28,7 @@ const narabe_algorithm narabe_algorithms[] = {
 	{"msd-ce2", narabe_msd_ce2},
 	{"msd-ce2s", narabe_msd_ce2s},
 	{"msd-db", narabe_msd_db},
+	{"msd-mce", narabe_msd_mce},
 	{NULL, NULL},
 };
 

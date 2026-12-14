@@ -18,6 +18,7 @@ Every algorithm sorts an array of pointers to NUL-terminated strings into unsign
 | `funnelsort`, `funnelsort-prefix` | cache-oblivious | done |
 | `aqs`     | radix/quicksort hybrid | done |
 | `msd-ce2`, `msd-ce2s`, `msd-db` | MSD radix sort | done |
+| `msd-mce` | MSD radix sort, multi-byte keys | exact encoding done; sampling next |
 
 - **Multikey quicksort** (Bentley and Sedgewick, 1997) is the baseline that the burstsort
   papers measure against, and burstsort uses it to sort its buckets. This implementation comes
@@ -66,6 +67,33 @@ Every algorithm sorts an array of pointers to NUL-terminated strings into unsign
   distributed, it becomes a block (Kärkkäinen, Sanders and Burkhardt, 2006, Appendix B). So it
   needs about 2 MiB beyond the input however many strings there are, where `msd-ce2` needs 9
   bytes per string.
+- **Multi-character encoding** (Jin, Qian and Zhou, 2021) is MSD radix sort whose key is a
+  group of several bytes packed into one number below 65,536. The packing preserves order and
+  is built from which bytes occur at each position, and which follow each byte: with four
+  letters, 8 bytes fit; for one letter that is always followed by a single other letter, the
+  next byte costs nothing. `msd-mce` builds the packing (the paper's EMCE) from every string
+  of a range of 50,000 or more, so it reads the strings twice per step, once to gather the
+  statistics and once to make the keys; the paper builds it from a sample (AMCE), which
+  `msd-mce` doesn't do yet.
+
+### Multi-character encoding, first measurements
+
+`msd-mce` against `msd-ce2s`, 64 MiB data sets, best of 3 runs:
+
+| Data set | M6 `msd-ce2s` | M6 `msd-mce` | Xeon `msd-ce2s` | Xeon `msd-mce` |
+|----------|------:|------:|------:|------:|
+| random   | 0.077 | 0.094 | 0.608 | 0.677 |
+| genome   | 0.136 | 0.128 | 0.740 | 0.907 |
+| words    | 0.170 | 0.203 | 0.642 | 0.889 |
+| unique   | 0.119 | 0.124 | 0.661 | 0.798 |
+| url      | 0.127 | 0.116 | 0.407 | 0.446 |
+
+On genome a single step packs all 8 bytes it can into one key (4^8 = 65,536); on the other
+data sets groups are 2–8 bytes. Gathering the statistics takes 10–30% of the time on both
+machines. Without it, `msd-mce` would be 1.35–1.45× faster than `msd-ce2s` on genome and URLs
+on the M6 and 1.15–1.25× on the Xeon, about even on words and unique, and slower on random,
+where the group is 2 bytes, the same as `msd-ce2s`'s key. Sampling is what the paper uses to
+make the statistics nearly free.
 
 ## Building
 
@@ -178,6 +206,8 @@ in half the time `aqs` takes on the Xeon, though both carry the same 8 bytes per
   Algorithm.* ACM JEA 12, 2007.
 - T. Bingmann, A. Eberle and P. Sanders. *Engineering Parallel String Sorting.*
   Algorithmica 77(1), 2017: §6.2, caching multikey quicksort.
+- W. Jin, W. Qian and A. Zhou. *Efficient String Sort with Multi-Character Encoding and
+  Adaptive Sampling.* SIGMOD 2021, pp. 872–884.
 - M. D. Callaghan, W. Z. Li and W. H. Waddington. *Method for Sorting Data Using Common
   Prefix Bytes.* US patent 7,680,791 B2 (Oracle), filed 2005, granted 2010, expired 2025.
 

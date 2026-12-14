@@ -40,5 +40,6 @@ int narabe_mkqsort_cache8(unsigned char **strings, size_t n);
 int narabe_msd_ce2(unsigned char **strings, size_t n);
 int narabe_msd_ce2s(unsigned char **strings, size_t n);
 int narabe_msd_db(unsigned char **strings, size_t n);
+int narabe_msd_mce(unsigned char **strings, size_t n);
 
 #endif

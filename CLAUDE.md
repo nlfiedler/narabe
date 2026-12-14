@@ -82,6 +82,14 @@ tar --no-xattrs --exclude=./build --exclude=./.git -cf - . | docker [--context y
   block out of a stretch it is about to overwrite. `INSERT_BELOW`, `LOOP_FISSION` (0 = CE1),
   `SUPER_MIN`, `DB_MIN`, `BLOCK` and `POOL` can be overridden with `-D`; tiny `BLOCK`/`DB_MIN`
   (e.g. 4) make the unit tests stress the block code.
+- `src/msdradix.c` also has `msd-mce` (Jin, Qian and Zhou, SIGMOD 2021, §3.3–4): from
+  `MCE_MIN` strings up, the key is a group of bytes packed by EMCE (Algorithm 1) into a number
+  below `MCE_RADIX`, kept in the uint16 oracle. Statistics (`nmin`/`nmax` = the paper's
+  c_ch-/c_ch+) come from every string, `MCE_BATCH` positions per pass; a common prefix is
+  skipped first; `done[key]` marks buckets whose strings ended in the group. The paper's
+  sampling (AMCE, §5) is not done yet. `MCE_MIN`, `MCE_RADIX`, `MCE_BATCH` and
+  `MCE_GROUP_MAX` can be overridden with `-D`; `-DMCE_MIN=32 -DMCE_RADIX=300 -DMCE_BATCH=2
+  -DMCE_GROUP_MAX=3` makes the unit tests stress it.
 - `src/mkqsort.c`: multikey quicksort, copied from bdsort (David B. Ring's copyright).
 - `tests/unit_tests.c`: runs each algorithm over edge cases and random inputs and checks the
   output against qsort, including that the output is a permutation of the input pointers.
